@@ -19,6 +19,11 @@ OBJ files are also written alongside the input, all rotated so the bounding
 rectangle is axis-aligned and centered on the origin:
   <name>_rotated_uvs.obj  the whole model, with UVs
   <name>_hull.obj         triangulated convex hull, all face normals pointing +Y
+  <name>_inverse_hull.obj flat annulus at the same height: the bounding
+                          rectangle grown by --inverse-hull-margin mm on every
+                          side, with the convex hull cut out as a hole (the
+                          hole's vertices are exactly _hull's). Delaunay
+                          triangulated, faces +Y
   <name>_no_back.obj      just the top surface: sides and back of the closed
                           print model removed (split at the sharp rim; see
                           --no-back-method)
@@ -54,6 +59,7 @@ statistics (area, angles) are printed for _no_back before and after.
 Usage:
     python mesh_munger.py model.obj
     python mesh_munger.py model.obj --tolerance 5 --precision 1
+    python mesh_munger.py model.obj --inverse-hull-margin 250
     python mesh_munger.py model.obj --extend-distance 150 --extend-profile ease
     python mesh_munger.py model.obj --max-triangle-area 400 --min-angle 25 --flip-edges
     uv run mesh_munger.py model.obj          # installs numpy/scipy for you
@@ -450,6 +456,36 @@ def hull_mesh(frame_hull: np.ndarray, y: float, rect: Rect, uniform_uv: bool) ->
     faces = np.array([[0, i, i + 1] for i in range(1, n - 1)])
     return Mesh(v, faces, np.tile([0.0, 1.0, 0.0], (n, 1)), rect.uv(ring, uniform_uv),
                 [(0, "g hull")])
+
+
+def inverse_hull_mesh(frame_hull: np.ndarray, y: float, rect: Rect, margin: float,
+                      uniform_uv: bool) -> Mesh:
+    """Flat annulus at height y, faces up (+Y): the bounding rectangle grown
+    by `margin` on every side, minus the convex hull. Outer vertices are the
+    rectangle's 4 corners, hole vertices are the hull's; the region between is
+    constrained-Delaunay triangulated (Triangle) with no added vertices."""
+    try:
+        import triangle as tr
+    except ImportError:
+        sys.exit("_inverse_hull needs the 'triangle' package: pip install triangle "
+                 "(or run with: uv run mesh_munger.py ...)")
+    hw, hh = rect.width / 2 + margin, rect.height / 2 + margin
+    outer = np.array([[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]])
+    n = len(frame_hull)
+    P = np.vstack([outer, frame_hull])
+    ring = lambda start, k: np.column_stack([start + np.arange(k),
+                                             start + (np.arange(k) + 1) % k])
+    seg = np.vstack([ring(0, 4), ring(4, n)])
+    out = tr.triangulate({"vertices": P, "segments": seg,
+                          "holes": [frame_hull.mean(axis=0)]}, "pQ")
+    V = out["vertices"]
+    if len(V) != len(P) or not np.allclose(V, P):
+        raise RuntimeError("Triangle added or reordered vertices")
+    # Triangle returns CCW in (x, z), which faces -Y; reverse to face +Y.
+    faces = out["triangles"][:, ::-1].astype(np.int64)
+    v = np.column_stack([V[:, 0], np.full(len(V), y), V[:, 1]])
+    return Mesh(v, faces, np.tile([0.0, 1.0, 0.0], (len(V), 1)),
+                rect.uv(V, uniform_uv), [(0, "g inverse_hull")])
 
 
 # ------------------------------------------------------------- top surface
@@ -1055,6 +1091,11 @@ def parse_args(argv=None):
     parser.add_argument("--hull-y", type=float, default=None,
                         help="Y height for the hull mesh (default: the model's "
                              "lowest Y)")
+    parser.add_argument("--inverse-hull-margin", type=float, default=100.0,
+                        metavar="N",
+                        help="in mm: how far the _inverse_hull rectangle "
+                             "extends beyond the convex hull's bounding "
+                             "rectangle on every side (default: 100)")
     parser.add_argument("--no-write", action="store_true",
                         help="print measurements only; don't write OBJ files")
     parser.add_argument("--no-weld", dest="weld", action="store_false",
@@ -1133,6 +1174,8 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.min_angle is not None and not 0 < args.min_angle <= 34:
         parser.error("--min-angle must be between 0 and 34 degrees")
+    if args.inverse_hull_margin <= 0:
+        parser.error("--inverse-hull-margin must be positive")
     if args.max_triangle_area is not None and args.max_triangle_area <= 0:
         parser.error("--max-triangle-area must be positive")
     return args
@@ -1212,6 +1255,16 @@ def main(argv=None):
                         f"units: mm, {len(hm.v)} boundary vertices, all faces +Y")
     print(f"Wrote {path}: {len(hm.v)} vertices, {len(hm.faces)} triangles "
           f"at Y = {hull_y:.{p}f}")
+
+    m = args.inverse_hull_margin
+    ih = inverse_hull_mesh(rect.to_frame(hull), hull_y, rect, m, args.uniform_uv)
+    path = suffixed(args.obj, "_inverse_hull")
+    write_obj(path, ih, f"inverse of the convex hull (XZ) of {src}: bounding "
+                        f"rectangle grown {m:g} mm, hull cut out\n"
+                        f"units: mm, 4 outer + {len(ih.v) - 4} hole vertices, all faces +Y")
+    print(f"Wrote {path}: {len(ih.v)} vertices (4 outer, {len(ih.v) - 4} hole), "
+          f"{len(ih.faces)} triangles at Y = {hull_y:.{p}f}, "
+          f"{rect.width + 2 * m:.{p}f} x {rect.height + 2 * m:.{p}f} mm")
 
     if args.no_back_method == "crease":
         keep = top_surface(rot, args.crease_angle)

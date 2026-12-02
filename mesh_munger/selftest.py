@@ -140,6 +140,29 @@ def main():
         hull = mm.read_obj(base + "_hull.obj")
         check(len(hull.v) == 4 and abs(hull.v[0, 1]) < 1e-9 and (hull.face_normals()[:, 1] > 0).all(),
               "_hull is a 4-corner, upward-facing quad")
+        inv = mm.read_obj(base + "_inverse_hull.obj")
+        m = 100.0                                   # default --inverse-hull-margin
+        fn = inv.face_normals()
+        tri_area = 0.5 * np.abs(fn[:, 1]).sum()
+        expect = (SIZE + 2 * m) ** 2 - SIZE ** 2
+        check(len(inv.v) == 8 and (fn[:, 1] > 0).all() and np.allclose(inv.v[:, 1], hull.v[0, 1]),
+              "_inverse_hull: 4 outer + 4 hole vertices, flat, upward-facing")
+        check(np.allclose(np.sort(inv.v[4:], 0), np.sort(hull.v, 0)),
+              "_inverse_hull's hole vertices are exactly _hull's")
+        check(np.allclose(inv.v[:4, [0, 2]].max(0), SIZE / 2 + m)
+              and np.allclose(inv.v[:4, [0, 2]].min(0), -SIZE / 2 - m),
+              f"_inverse_hull extends {m:g} mm beyond the hull")
+        check(abs(tri_area - expect) < 1e-3,
+              f"_inverse_hull area {tri_area:.1f} = rectangle minus hull ({expect:.1f})")
+        F = inv.faces
+        E = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+        _, cnt = np.unique(E[:, 0] * len(inv.v) + E[:, 1], return_counts=True)
+        check((cnt == 1).sum() == 8 and cnt.max() == 2,
+              "_inverse_hull is a clean annulus (8 border edges, no overlaps)")
+        log_m = run([src, "--inverse-hull-margin", "250", "--no-extend"])
+        inv2 = mm.read_obj(base + "_inverse_hull.obj")
+        check(np.allclose(inv2.v[:4, [0, 2]].max(0), SIZE / 2 + 250) and "1500.00 x 1500.00" in log_m,
+              "--inverse-hull-margin 250 grows the rectangle to 1500 x 1500")
 
         print("extension")
         ext = mm.read_obj(base + "_extended.obj")
