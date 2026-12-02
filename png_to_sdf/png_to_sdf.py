@@ -45,7 +45,7 @@ def read_alpha(path: str) -> np.ndarray:
     return alpha.astype(np.float64) / np.iinfo(alpha.dtype).max
 
 
-def signed_distance(mask: np.ndarray) -> np.ndarray:
+def signed_distance(mask: np.ndarray, blurRadius: float) -> np.ndarray:
     """Distance in pixels to the mask edge: negative inside, positive outside.
 
     distance_transform_edt gives each nonzero pixel's distance to the nearest
@@ -56,6 +56,10 @@ def signed_distance(mask: np.ndarray) -> np.ndarray:
         sys.exit("The alpha mask is all inside or all outside; there's no edge to measure from.")
     outside = distance_transform_edt(~mask)   # outside pixels: distance to nearest inside pixel
     inside = distance_transform_edt(mask)     # inside pixels: distance to nearest outside pixel
+    if (blurRadius > 0):
+        blurRadius = blurRadius * 2 + 1
+        outside = cv2.GaussianBlur(outside, (blurRadius, blurRadius), 0)
+        inside  = cv2.GaussianBlur(inside, (blurRadius, blurRadius), 0)
     return np.where(mask, -(inside - 0.5), outside - 0.5)
 
 
@@ -72,6 +76,8 @@ def main(argv=None):
     parser.add_argument("-o", "--output", help="output EXR (default: <input>_sdf.exr)")
     parser.add_argument("--threshold", type=float, default=0.5,
                         help="alpha above this is inside (default: 0.5)")
+    parser.add_argument("--blur", type=int, default=80,
+                        help="how much to smooth the distance transform")
     parser.add_argument("--positive-inside", action="store_true",
                         help="make inside positive and outside negative")
     parser.add_argument("--channel", default="Y",
@@ -82,7 +88,7 @@ def main(argv=None):
     alpha = read_alpha(args.png)
     mask = alpha > args.threshold
     h, w = mask.shape
-    sdf = signed_distance(mask) / max(h, w)
+    sdf = signed_distance(mask, args.blur) / max(h, w)
     if args.positive_inside:
         sdf = -sdf
 
